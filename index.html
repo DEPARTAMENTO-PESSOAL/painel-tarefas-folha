@@ -1,0 +1,1471 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fechamento da Folha — Planner da Equipe</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div id="app"><p class="loading">Carregando…</p></div>
+  <div id="modal" class="modal-bg" hidden></div>
+  <div id="toast" class="toast" hidden></div>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
+
+# Fechamento da Folha — Planner da Equipe
+
+Site com **Painel**, **uma aba por servidor** (checklist com status, datas e observações), **Pendências de distribuição** e **Administração**. Baseado na planilha `Planner_Fechamento_Folha_Pagamento.xlsx`.
+
+- **Administrador** (Rennan): faz login, cria/edita/exclui atribuições, define prazos, abre novo mês, gerencia equipe e acessos.
+- **Servidores** (Daynister, Eliane, Lidy, Lilian, Julia): fazem login, veem o painel e todas as abas (somente leitura nas dos colegas) e atualizam **somente as suas próprias** atribuições (tick de concluído, status, datas, observações).
+
+> O GitHub Pages hospeda só páginas estáticas. Por isso login e dados compartilhados usam o **Firebase** (gratuito, plano Spark). A segurança é garantida pelas regras do arquivo `firestore.rules`.
+
+## Testar agora (sem configurar nada)
+Abra `index.html` por um servidor local (`python3 -m http.server`) ou publique no GitHub Pages. Enquanto `js/config.js` estiver vazio, roda em **modo demonstração**: senha `1234`, dados só no seu navegador.
+
+## Colocar em uso real
+
+### 1. Criar o projeto Firebase
+1. Acesse https://console.firebase.google.com → **Adicionar projeto**.
+2. **Build → Authentication → Começar → E-mail/senha → Ativar**.
+3. **Build → Firestore Database → Criar banco de dados** (modo produção, região `southamerica-east1`).
+4. Aba **Regras**: cole o conteúdo de `firestore.rules` e **Publicar**.
+5. **Configurações do projeto (engrenagem) → Seus apps → `</>` Web** → registre o app e copie o objeto `firebaseConfig` para `js/config.js`.
+6. **Authentication → Configurações → Domínios autorizados** → adicione `SEU-USUARIO.github.io`.
+
+### 2. Criar o primeiro administrador (Rennan)
+1. **Authentication → Usuários → Adicionar usuário**: e-mail e senha do Rennan. Copie o **UID**.
+2. **Firestore → Iniciar coleção** `usuarios` → ID do documento = o UID copiado, campos:
+   - `nome` (string): `Rennan`
+   - `email` (string): o e-mail dele
+   - `perfil` (string): `admin`
+
+### 3. Publicar no GitHub Pages
+1. Crie um repositório no GitHub e envie todos os arquivos desta pasta.
+2. **Settings → Pages → Branch: `main` / pasta `/ (root)` → Save**.
+3. Em alguns minutos o site abre em `https://SEU-USUARIO.github.io/NOME-DO-REPOSITORIO/`.
+
+> As chaves em `config.js` não são segredo; quem protege os dados são as regras do Firestore. Mesmo assim, use repositório privado se preferir (Pages privado exige plano pago).
+
+### 4. Primeiro acesso
+1. Entre como Rennan → no Painel clique em **Carregar atribuições da planilha** (cria as 50 atribuições e os 6 pontos de atenção).
+2. **Administração → Contas de acesso → Criar novo acesso** para cada servidor (e-mail + senha inicial). O nome deve ser igual ao da equipe.
+3. Cada servidor entra com seu e-mail e vê a aba marcada "(você)".
+
+## Uso mensal
+- **Administração → Abrir novo mês**: copia as atribuições do mês atual com tudo zerado.
+- Prazos: o administrador define em cada atribuição (✏️ ou detalhes ▼). Atrasados aparecem em vermelho e no painel.
+- Atividade com mais de um responsável (ex.: G27, G16): marque vários na criação; cada pessoa tem o seu tick, como na planilha.
+- **Pendências**: use "Atribuir…" para transformar um ponto de atenção (G01, G03, G11, G24, G25, S04) em atribuição e marque como *Resolvido*.
+
+## Estrutura
+```
+index.html          página única
+css/style.css       visual
+js/app.js           telas e lógica
+js/model.js         regras (status, % concluído, datas)
+js/seed.js          dados extraídos da planilha
+js/config.js        chaves do Firebase
+js/store-firebase.js / store-local.js   banco real / demonstração
+firestore.rules     regras de segurança
+```
+Observações: o nome do servidor liga conta ↔ atribuições (não renomeie depois de criadas). Remover um acesso apaga o perfil; para apagar o login em si, use Authentication no Firebase.
+
+:root{
+  --bg:#f3f5f7; --card:#fff; --ink:#1b2733; --muted:#64727f; --line:#e1e6eb;
+  --brand:#0f4c5c; --brand-2:#1b6b7d; --accent:#e36414;
+  --ok:#2f9e63; --prog:#2f6fdb; --pend:#e0a100; --na:#9aa5b1; --late:#d6423a;
+  --radius:12px; --shadow:0 1px 2px rgba(16,24,40,.06),0 2px 8px rgba(16,24,40,.05);
+}
+@media (prefers-color-scheme:dark){
+  :root{--bg:#10171d; --card:#18222b; --ink:#e8eef3; --muted:#93a1ad; --line:#263340; --brand:#4fb0c6; --brand-2:#3d95aa;
+    --shadow:0 1px 2px rgba(0,0,0,.4);}
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+h1,h2,h3{margin:0;line-height:1.2}
+button,input,select,textarea{font:inherit;color:inherit}
+.loading{padding:40px;text-align:center;color:var(--muted)}
+.hidden{display:none!important}
+
+/* Topo */
+.top{background:var(--brand);color:#fff;padding:12px 20px;display:flex;gap:16px;align-items:center;flex-wrap:wrap}
+@media (prefers-color-scheme:dark){.top{background:#0c2f39}}
+.top h1{font-size:18px;flex:1;min-width:220px}
+.top small{display:block;font-weight:400;opacity:.8;font-size:12px}
+.top select{background:rgba(255,255,255,.15);color:#fff;border:1px solid rgba(255,255,255,.3);border-radius:8px;padding:6px 8px}
+.top select option{color:#000}
+.who{display:flex;align-items:center;gap:10px;font-size:14px}
+.badge-role{background:var(--accent);color:#fff;border-radius:99px;padding:2px 10px;font-size:12px}
+.btn-ghost{background:transparent;border:1px solid rgba(255,255,255,.45);color:#fff;border-radius:8px;padding:6px 12px;cursor:pointer}
+.demo-bar{background:#fff4d6;color:#6b4e00;padding:6px 20px;font-size:13px;text-align:center}
+
+/* Abas */
+.tabs{display:flex;gap:4px;padding:10px 20px 0;overflow-x:auto;background:var(--card);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
+.tab{border:0;background:none;padding:10px 14px;cursor:pointer;border-bottom:3px solid transparent;color:var(--muted);white-space:nowrap;font-weight:500}
+.tab:hover{color:var(--ink)}
+.tab.active{color:var(--brand);border-color:var(--brand);font-weight:700}
+.tab .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-left:6px;background:var(--na)}
+.tab .me{font-size:11px;color:var(--accent);margin-left:4px}
+.sep{width:1px;background:var(--line);margin:6px 8px}
+
+main{max-width:1180px;margin:0 auto;padding:20px}
+.grid{display:grid;gap:16px}
+.kpis{grid-template-columns:repeat(auto-fit,minmax(128px,1fr))}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);padding:16px}
+.card h2{font-size:16px;margin-bottom:12px}
+.kpi{display:flex;flex-direction:column;gap:2px}
+.kpi b{font-size:30px;line-height:1}
+.kpi span{color:var(--muted);font-size:13px}
+.kpi.ok b{color:var(--ok)} .kpi.prog b{color:var(--prog)} .kpi.pend b{color:var(--pend)} .kpi.late b{color:var(--late)}
+.hero{display:flex;align-items:center;gap:20px}
+.ring{--p:0;width:96px;height:96px;border-radius:50%;background:conic-gradient(var(--ok) calc(var(--p)*1%),var(--line) 0);display:grid;place-items:center;flex:none}
+.ring::after{content:attr(data-label);width:74px;height:74px;border-radius:50%;background:var(--card);display:grid;place-items:center;font-weight:800;font-size:20px}
+.cols{grid-template-columns:2fr 1fr}
+@media(max-width:860px){.cols{grid-template-columns:1fr}}
+
+/* Barras */
+.bar{display:flex;height:10px;border-radius:99px;overflow:hidden;background:var(--line)}
+.bar i{display:block;height:100%}
+.bar .ok{background:var(--ok)} .bar .prog{background:var(--prog)} .bar .pend{background:var(--pend)} .bar .na{background:var(--na)}
+.row-serv{display:grid;grid-template-columns:150px 1fr 120px;gap:12px;align-items:center;padding:10px 6px;border-radius:8px;cursor:pointer}
+.row-serv:hover{background:var(--bg)}
+.row-serv .nm b{display:block} .row-serv .nm small{color:var(--muted)}
+.row-serv .nums{font-size:12px;color:var(--muted);text-align:right}
+@media(max-width:600px){.row-serv{grid-template-columns:1fr}.row-serv .nums{text-align:left}}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--muted);margin-top:8px}
+.legend span::before{content:"";display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px;background:var(--c)}
+
+/* Tabelas */
+.filters{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+.filters input,.filters select,.f input,.f select,.f textarea{border:1px solid var(--line);background:var(--card);border-radius:8px;padding:7px 10px}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th{text-align:left;color:var(--muted);font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:.03em;padding:8px;border-bottom:1px solid var(--line)}
+td{padding:9px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+tr.click{cursor:pointer} tr.click:hover td{background:var(--bg)}
+.table-wrap{overflow-x:auto}
+.code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:1px 6px;color:var(--muted)}
+
+/* Status */
+.st{display:inline-block;border-radius:99px;padding:2px 10px;font-size:12px;font-weight:600;white-space:nowrap}
+.st-Pendente{background:#fdf3d0;color:#7a5a00}
+.st-Em-andamento{background:#dce8fd;color:#1d4fb0}
+.st-Concluído{background:#d8f2e3;color:#1c6b42}
+.st-Não-aplicável{background:#e8ebee;color:#55616d}
+@media (prefers-color-scheme:dark){.st-Pendente{background:#4a3a00;color:#ffd666}.st-Em-andamento{background:#173362;color:#9cc0ff}.st-Concluído{background:#12452c;color:#8be0b2}.st-Não-aplicável{background:#2a343e;color:#b4bec8}}
+.late{color:var(--late);font-weight:600}
+.chip{display:inline-block;font-size:11px;border-radius:6px;padding:1px 7px;background:var(--bg);border:1px solid var(--line);color:var(--muted)}
+
+/* Planner (cartões de tarefa) */
+.person-head{display:flex;gap:20px;align-items:center;flex-wrap:wrap;margin-bottom:16px}
+.person-head .grow{flex:1;min-width:220px}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 14px}
+.chips button{border:1px solid var(--line);background:var(--card);border-radius:99px;padding:5px 12px;cursor:pointer;font-size:13px}
+.chips button.on{background:var(--brand);color:#fff;border-color:var(--brand)}
+@media (prefers-color-scheme:dark){.chips button.on{color:#06222a}}
+.task{background:var(--card);border:1px solid var(--line);border-left:5px solid var(--pend);border-radius:var(--radius);margin-bottom:10px;box-shadow:var(--shadow)}
+.task.s-Concluído{border-left-color:var(--ok)} .task.s-Em-andamento{border-left-color:var(--prog)} .task.s-Não-aplicável{border-left-color:var(--na);opacity:.75}
+.task-main{display:grid;grid-template-columns:auto 1fr auto;gap:12px;align-items:center;padding:12px 14px}
+.task-main input[type=checkbox]{width:22px;height:22px;accent-color:var(--ok);cursor:pointer}
+.task-main input[type=checkbox]:disabled{cursor:not-allowed}
+.task.s-Concluído .t-title{text-decoration:line-through;color:var(--muted)}
+.t-title{font-weight:600}
+.t-meta{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:4px;font-size:12px;color:var(--muted)}
+.t-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
+.t-actions select{border:1px solid var(--line);background:var(--card);border-radius:8px;padding:6px 8px}
+.icon-btn{border:1px solid var(--line);background:var(--card);border-radius:8px;padding:5px 9px;cursor:pointer}
+.icon-btn:hover{background:var(--bg)}
+.icon-btn.danger:hover{color:var(--late);border-color:var(--late)}
+.task-detail{border-top:1px dashed var(--line);padding:12px 14px 14px 52px;display:grid;gap:10px}
+.task-detail .crit{background:var(--bg);border-radius:8px;padding:10px;font-size:13px;white-space:pre-wrap;max-height:160px;overflow:auto}
+.dates{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.f label{display:block;font-size:12px;color:var(--muted);margin-bottom:3px}
+.f input,.f select,.f textarea{width:100%}
+.f textarea{min-height:70px;resize:vertical}
+@media(max-width:700px){.task-main{grid-template-columns:auto 1fr}.t-actions{grid-column:1/-1;justify-content:flex-start}.task-detail{padding-left:14px}}
+
+/* Botões */
+.btn{background:var(--brand);color:#fff;border:0;border-radius:8px;padding:8px 14px;cursor:pointer;font-weight:600}
+@media (prefers-color-scheme:dark){.btn{color:#06222a}}
+.btn.sec{background:var(--card);color:var(--ink);border:1px solid var(--line)}
+.btn.danger{background:var(--late);color:#fff}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+.toolbar{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-bottom:14px}
+.alert{border-radius:10px;padding:10px 14px;margin-bottom:14px;font-size:14px}
+.alert.warn{background:#fff4d6;color:#6b4e00;border:1px solid #f1dc9b}
+.alert.err{background:#fde2e0;color:#8a1c14;border:1px solid #f4b9b4}
+.alert.info{background:#e3f0fb;color:#134c80;border:1px solid #b9d7f2}
+@media (prefers-color-scheme:dark){.alert.warn{background:#3d3000;color:#ffe08a;border-color:#5c4a00}.alert.err{background:#4a1a17;color:#ffb4ad;border-color:#6a2a25}.alert.info{background:#0f2c47;color:#a9d3f5;border-color:#1c4a73}}
+.empty{text-align:center;color:var(--muted);padding:30px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+@media(max-width:800px){.two{grid-template-columns:1fr}}
+.inline{display:flex;gap:8px;flex-wrap:wrap;align-items:end}
+.inline .f{flex:1;min-width:140px}
+
+/* Login */
+.login{max-width:400px;margin:8vh auto;padding:0 16px}
+.login .card{padding:28px}
+.login h1{font-size:22px;margin-bottom:4px;color:var(--brand)}
+.login p{color:var(--muted);margin:0 0 18px}
+.login .f{margin-bottom:12px}
+.quick{display:flex;gap:6px;flex-wrap:wrap;margin-top:14px}
+.quick button{border:1px solid var(--line);background:var(--bg);border-radius:99px;padding:4px 10px;cursor:pointer;font-size:12px}
+
+/* Modal e toast */
+.modal-bg{position:fixed;inset:0;background:rgba(10,20,30,.5);display:grid;place-items:center;padding:16px;z-index:50;overflow:auto}
+.modal-bg[hidden]{display:none}
+.modal{background:var(--card);border-radius:14px;width:min(560px,100%);padding:22px;max-height:92vh;overflow:auto}
+.modal h2{margin-bottom:14px}
+.modal .f{margin-bottom:12px}
+.modal .actions{display:flex;gap:8px;justify-content:flex-end;margin-top:6px}
+.checks{display:flex;gap:6px 14px;flex-wrap:wrap}
+.checks label{display:flex;gap:6px;align-items:center;font-size:14px;color:var(--ink);margin:0}
+.toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#1b2733;color:#fff;padding:10px 18px;border-radius:99px;z-index:60;font-size:14px}
+.toast[hidden]{display:none}
+
+// Modelo de dados e utilitários compartilhados
+import { SEED } from './seed.js';
+
+export { SEED };
+export const STATUS = ['Pendente', 'Em andamento', 'Concluído', 'Não aplicável'];
+export const ETAPAS = ['Conferência geral', 'Conferência por secretaria'];
+export const PEND_STATUS = ['A definir', 'A confirmar', 'Resolvido'];
+
+export const slug = (s) =>
+  String(s).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+
+export const today = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+export const currentMonth = () => today().slice(0, 7);
+export const fmtComp = (c) => (c ? `${c.slice(5)}/${c.slice(0, 4)}` : '');
+export const fmtDate = (d) => (d ? d.split('-').reverse().join('/') : '');
+
+export const docIdOf = (comp, resp, codigo) => `${comp}_${slug(resp)}_${slug(codigo)}`;
+
+export function newTask(comp, t) {
+  return {
+    competencia: comp,
+    codigo: t.codigo,
+    etapa: t.etapa || ETAPAS[0],
+    atividade: t.atividade || '',
+    papel: t.papel || 'Responsável',
+    criterios: t.criterios || '',
+    responsavel: t.responsavel,
+    status: t.status || 'Pendente',
+    inicio: t.inicio || '',
+    prazo: t.prazo || '',
+    conclusao: t.conclusao || '',
+    obs: t.obs || '',
+    atualizadoEm: '',
+    atualizadoPor: '',
+    docId: docIdOf(comp, t.responsavel, t.codigo),
+  };
+}
+
+export const buildSeedTasks = (comp) => SEED.tarefas.map((t) => newTask(comp, t));
+
+// Remove campos auxiliares antes de gravar
+export function clean(task) {
+  const { docId, ...rest } = task;
+  Object.keys(rest).forEach((k) => rest[k] === undefined && delete rest[k]);
+  return rest;
+}
+
+export function stats(list) {
+  const c = (s) => list.filter((t) => t.status === s).length;
+  const total = list.length;
+  const done = c('Concluído'), prog = c('Em andamento'), pend = c('Pendente'), na = c('Não aplicável');
+  const base = total - na;
+  return { total, done, prog, pend, na, base, pct: base > 0 ? done / base : 0 };
+}
+
+export const isLate = (t) => !!t.prazo && t.prazo < today() && t.status !== 'Concluído' && t.status !== 'Não aplicável';
+
+// Patch ao mudar status (preenche datas automaticamente)
+export function statusPatch(task, s) {
+  const p = { status: s };
+  if (s === 'Concluído') {
+    if (!task.conclusao) p.conclusao = today();
+    if (!task.inicio) p.inicio = today();
+  } else {
+    p.conclusao = '';
+  }
+  if (s === 'Em andamento' && !task.inicio) p.inicio = today();
+  return p;
+}
+
+import { firebaseConfig } from './config.js';
+import {
+  SEED, STATUS, ETAPAS, PEND_STATUS, today, currentMonth, fmtComp, fmtDate,
+  docIdOf, newTask, buildSeedTasks, stats, isLate, statusPatch,
+} from './model.js';
+
+const $ = (s, r = document) => r.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const stCls = (s) => 'st-' + s.replace(/ /g, '-');
+const sCls = (s) => 's-' + s.replace(/ /g, '-');
+
+const S = {
+  store: null, user: null, config: null, users: [], tasks: [], pend: [],
+  comp: null, route: 'painel', unsubTasks: null,
+  fp: { serv: '', status: 'abertas', etapa: '', q: '' }, // filtros do painel
+  fs: 'todas', open: new Set(), pendingRender: false, loginMsg: '',
+};
+
+/* ---------- Inicialização ---------- */
+async function boot() {
+  const useFb = !!firebaseConfig.apiKey;
+  const mod = await import(useFb ? './store-firebase.js' : './store-local.js');
+  S.store = mod.createStore(firebaseConfig);
+  S.store.onAuth(onAuth);
+  window.addEventListener('hashchange', () => { readRoute(); render(); });
+}
+
+let subsStarted = false, subUnsubs = [];
+let lastKey = null;
+function onAuth(user) {
+  const key = user ? `${user.uid}|${user.perfil}|${user.nome}|${!!user.semPerfil}` : '';
+  if (key === lastKey) return;
+  lastKey = key;
+  S.user = user;
+  subUnsubs.forEach((u) => u && u()); subUnsubs = []; subsStarted = false;
+  if (S.unsubTasks) { S.unsubTasks(); S.unsubTasks = null; }
+  if (user && !user.semPerfil) startSubs();
+  render();
+}
+
+function startSubs() {
+  if (subsStarted) return; subsStarted = true;
+  subUnsubs.push(S.store.subConfig((c) => {
+    S.config = c;
+    const comps = cfg().competencias;
+    if (!S.comp || !comps.includes(S.comp)) S.comp = cfg().atual;
+    resubTasks(); readRoute(); scheduleRender();
+  }));
+  subUnsubs.push(S.store.subUsers((u) => { S.users = u; scheduleRender(); }));
+  subUnsubs.push(S.store.subPend((p) => { S.pend = p; scheduleRender(); }));
+}
+
+function resubTasks() {
+  if (S.unsubTasks) S.unsubTasks();
+  const comp = S.comp;
+  S.unsubTasks = S.store.subTasks(comp, (t) => { if (comp === S.comp) { S.tasks = t; scheduleRender(); } });
+}
+
+// Configuração com valores padrão (antes da carga inicial no Firebase)
+function cfg() {
+  const c = S.config || {};
+  return {
+    atual: c.atual || currentMonth(),
+    competencias: c.competencias?.length ? c.competencias : [c.atual || currentMonth()],
+    equipe: c.equipe?.length ? c.equipe : SEED.equipe,
+    iniciado: !!S.config,
+  };
+}
+const isAdmin = () => S.user?.perfil === 'admin';
+const team = () => cfg().equipe;
+const canEdit = (t) => isAdmin() || S.user?.nome === t.responsavel;
+
+function readRoute() {
+  const h = decodeURIComponent(location.hash.slice(1)) || 'painel';
+  S.route = h;
+}
+const go = (r) => { location.hash = encodeURIComponent(r).replace(/%2F/g, '/'); };
+
+/* ---------- Render ---------- */
+function scheduleRender() {
+  const a = document.activeElement;
+  if (a && $('#app')?.contains(a) && /INPUT|TEXTAREA|SELECT/.test(a.tagName) && a.type !== 'checkbox') { S.pendingRender = true; return; }
+  render();
+}
+document.addEventListener('focusout', () => {
+  if (S.pendingRender) setTimeout(() => { if (!document.activeElement || !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { S.pendingRender = false; render(); } }, 50);
+});
+
+function render() {
+  S.pendingRender = false;
+  const app = $('#app');
+  if (!S.user) return (app.innerHTML = loginView());
+  if (S.user.semPerfil) return (app.innerHTML = noProfileView());
+  const c = cfg();
+  const route = S.route;
+  let body = '';
+  if (route === 'painel') body = painelView();
+  else if (route.startsWith('p/')) body = personView(route.slice(2));
+  else if (route === 'pend') body = pendView();
+  else if (route === 'admin' && isAdmin()) body = adminView();
+  else body = painelView();
+
+  app.innerHTML = `
+    ${S.store.mode === 'demo' ? `<div class="demo-bar">⚠️ <b>Modo demonstração</b> — dados salvos apenas neste navegador. Configure o Firebase em <code>js/config.js</code> para uso real da equipe.</div>` : ''}
+    <header class="top">
+      <h1>Fechamento da Folha de Pagamento<small>Planner de atribuições da equipe</small></h1>
+      <label class="who">Competência
+        <select id="selComp">${c.competencias.slice().sort().reverse().map((x) => `<option value="${x}" ${x === S.comp ? 'selected' : ''}>${fmtComp(x)}</option>`).join('')}</select>
+      </label>
+      <div class="who"><span>${esc(S.user.nome)}</span><span class="badge-role">${isAdmin() ? 'Administrador' : 'Servidor'}</span>
+        <button class="btn-ghost" data-act="logout">Sair</button></div>
+    </header>
+    ${tabsView()}
+    <main>${body}</main>`;
+  const sel = $('#app .active');
+  if (sel) sel.scrollIntoView({ block: 'nearest', inline: 'center' });
+}
+
+function tabsView() {
+  const r = S.route;
+  const tab = (id, label, extra = '') => `<button class="tab ${r === id || (id === 'painel' && !/^(p\/|pend|admin)/.test(r)) ? 'active' : ''}" data-go="${esc(id)}">${label}${extra}</button>`;
+  const pendOpen = S.pend.filter((p) => p.status !== 'Resolvido').length;
+  return `<nav class="tabs">
+    ${tab('painel', '📊 Painel')}<span class="sep"></span>
+    ${team().map((m) => {
+      const st = stats(S.tasks.filter((t) => t.responsavel === m.nome));
+      const color = st.base && st.done === st.base ? 'var(--ok)' : st.prog || st.done ? 'var(--prog)' : 'var(--pend)';
+      return tab('p/' + m.nome, esc(m.nome), `<span class="dot" style="background:${color}"></span>${S.user.nome === m.nome ? '<span class="me">(você)</span>' : ''}`);
+    }).join('')}
+    <span class="sep"></span>
+    ${tab('pend', '⚠️ Pendências' + (pendOpen ? ` (${pendOpen})` : ''))}
+    ${isAdmin() ? tab('admin', '⚙️ Administração') : ''}
+  </nav>`;
+}
+
+/* ---------- Login ---------- */
+function loginView() {
+  const demo = S.store?.mode === 'demo';
+  const quick = demo ? `<div class="quick">${S.store.demoUsers().map((u) => `<button type="button" data-quick="${esc(u.email)}">${esc(u.nome)}${u.perfil === 'admin' ? ' (admin)' : ''}</button>`).join('')}</div>
+    <p style="margin:10px 0 0;font-size:12px">Demonstração: senha <b>1234</b> para todos. Clique no nome para preencher o e-mail.</p>` : '';
+  return `<div class="login"><div class="card">
+    <h1>Fechamento da Folha</h1><p>Entre para acompanhar as atribuições da equipe.</p>
+    ${S.loginMsg ? `<div class="alert err">${esc(S.loginMsg)}</div>` : ''}
+    <form id="loginForm">
+      <div class="f"><label>E-mail</label><input type="email" id="lgEmail" required autocomplete="username"></div>
+      <div class="f"><label>Senha</label><input type="password" id="lgPass" required autocomplete="current-password"></div>
+      <button class="btn" style="width:100%">Entrar</button>
+      ${demo ? '' : '<p style="margin:12px 0 0;text-align:center"><a href="#" data-act="reset">Esqueci minha senha</a></p>'}
+    </form>${quick}</div></div>`;
+}
+const noProfileView = () => `<div class="login"><div class="card"><h1>Acesso pendente</h1>
+  <p>Sua conta (${esc(S.user.email)}) ainda não foi vinculada a um perfil. Peça ao administrador para concluir o cadastro.</p>
+  <button class="btn" data-act="logout">Sair</button></div></div>`;
+
+function loginError(e) {
+  const m = {
+    'auth/invalid-credential': 'E-mail ou senha incorretos.', 'auth/wrong-password': 'E-mail ou senha incorretos.',
+    'auth/user-not-found': 'E-mail ou senha incorretos.', 'auth/too-many-requests': 'Muitas tentativas. Aguarde um pouco e tente novamente.',
+    'auth/invalid-email': 'E-mail inválido.',
+  };
+  return m[e.code] || 'Não foi possível entrar. ' + (e.message || '');
+}
+
+/* ---------- Painel ---------- */
+function painelView() {
+  const all = S.tasks, st = stats(all);
+  const late = all.filter(isLate).length;
+  const pendOpen = S.pend.filter((p) => p.status !== 'Resolvido').length;
+  const etapas = ETAPAS.map((e) => [e, stats(all.filter((t) => t.etapa === e))]);
+  let init = '';
+  if (isAdmin() && (!cfg().iniciado || !all.length))
+    init = `<div class="alert info"><b>Nenhuma atribuição nesta competência (${fmtComp(S.comp)}).</b>
+      Carregue as atribuições da planilha ou crie na aba Administração/aba do servidor.
+      <button class="btn" style="margin-left:8px" data-act="seed">Carregar atribuições da planilha</button></div>`;
+  else if (!all.length) init = `<div class="alert info">Ainda não há atribuições cadastradas para ${fmtComp(S.comp)}. Aguarde o administrador.</div>`;
+
+  return `${init}
+  <div class="grid kpis" style="margin-bottom:16px">
+    <div class="card hero" style="grid-column:span 2;min-width:260px"><div class="ring" style="--p:${Math.round(st.pct * 100)}" data-label="${Math.round(st.pct * 100)}%"></div>
+      <div><h2 style="margin:0">Fechamento ${fmtComp(S.comp)}</h2><span style="color:var(--muted)">${st.done} de ${st.base} atribuições concluídas${st.na ? ` (${st.na} não aplicáveis)` : ''}</span></div></div>
+    <div class="card kpi"><b>${st.total}</b><span>Total de atribuições</span></div>
+    <div class="card kpi ok"><b>${st.done}</b><span>Concluídas</span></div>
+    <div class="card kpi prog"><b>${st.prog}</b><span>Em andamento</span></div>
+    <div class="card kpi pend"><b>${st.pend}</b><span>Pendentes</span></div>
+    <div class="card kpi late"><b>${late}</b><span>Atrasadas (prazo vencido)</span></div>
+  </div>
+  ${pendOpen ? `<div class="alert warn">⚠️ Há <b>${pendOpen}</b> ponto(s) de atenção sobre distribuição de atividades. <a href="#pend">Ver pendências</a></div>` : ''}
+  <div class="grid cols" style="margin-bottom:16px">
+    <div class="card"><h2>Andamento por servidor</h2>
+      ${team().map((m) => {
+        const s = stats(all.filter((t) => t.responsavel === m.nome));
+        return `<div class="row-serv" data-go="p/${esc(m.nome)}"><div class="nm"><b>${esc(m.nome)}</b><small>${esc(m.cargo)}</small></div>
+          ${barHtml(s)}<div class="nums"><b>${Math.round(s.pct * 100)}%</b> · ${s.done}/${s.base}</div></div>`;
+      }).join('')}
+      <div class="legend"><span style="--c:var(--ok)">Concluído</span><span style="--c:var(--prog)">Em andamento</span><span style="--c:var(--pend)">Pendente</span><span style="--c:var(--na)">Não aplicável</span></div>
+    </div>
+    <div class="card"><h2>Por etapa</h2>
+      ${etapas.map(([e, s]) => `<div style="margin-bottom:14px"><div style="display:flex;justify-content:space-between;font-size:14px;margin-bottom:4px"><b>${esc(e)}</b><span>${Math.round(s.pct * 100)}% · ${s.done}/${s.base}</span></div>${barHtml(s)}</div>`).join('')}
+    </div>
+  </div>
+  <div class="card"><h2>O que falta fazer</h2>
+    <div class="filters">
+      <input id="fpQ" placeholder="Buscar atividade ou código…" value="${esc(S.fp.q)}">
+      <select id="fpServ"><option value="">Todos os servidores</option>${team().map((m) => `<option ${S.fp.serv === m.nome ? 'selected' : ''}>${esc(m.nome)}</option>`).join('')}</select>
+      <select id="fpStatus"><option value="abertas" ${S.fp.status === 'abertas' ? 'selected' : ''}>Em aberto (pendente + andamento)</option><option value="" ${S.fp.status === '' ? 'selected' : ''}>Todos os status</option>${STATUS.map((x) => `<option ${S.fp.status === x ? 'selected' : ''}>${x}</option>`).join('')}</select>
+      <select id="fpEtapa"><option value="">Todas as etapas</option>${ETAPAS.map((x) => `<option ${S.fp.etapa === x ? 'selected' : ''}>${x}</option>`).join('')}</select>
+    </div>
+    <div id="painelTable">${painelTable()}</div>
+  </div>`;
+}
+
+const barHtml = (s) => {
+  const w = (n) => (s.total ? (n / s.total) * 100 : 0);
+  return `<div class="bar" title="${s.done} concluídas, ${s.prog} em andamento, ${s.pend} pendentes, ${s.na} N/A"><i class="ok" style="width:${w(s.done)}%"></i><i class="prog" style="width:${w(s.prog)}%"></i><i class="pend" style="width:${w(s.pend)}%"></i><i class="na" style="width:${w(s.na)}%"></i></div>`;
+};
+
+function painelTable() {
+  const { serv, status, etapa, q } = S.fp;
+  const nq = q.trim().toLowerCase();
+  const rows = S.tasks.filter((t) =>
+    (!serv || t.responsavel === serv) &&
+    (!etapa || t.etapa === etapa) &&
+    (status === '' || (status === 'abertas' ? t.status === 'Pendente' || t.status === 'Em andamento' : t.status === status)) &&
+    (!nq || (t.atividade + ' ' + t.codigo).toLowerCase().includes(nq)))
+    .sort((a, b) => a.responsavel.localeCompare(b.responsavel) || a.codigo.localeCompare(b.codigo));
+  if (!rows.length) return '<div class="empty">Nenhuma atribuição encontrada com esses filtros 🎉</div>';
+  return `<div class="table-wrap"><table><thead><tr><th>Cód.</th><th>Atividade</th><th>Responsável</th><th>Etapa</th><th>Status</th><th>Prazo</th></tr></thead><tbody>
+    ${rows.map((t) => `<tr class="click" data-go="p/${esc(t.responsavel)}"><td><span class="code">${esc(t.codigo)}</span></td><td>${esc(t.atividade)}</td><td>${esc(t.responsavel)}</td>
+      <td><span class="chip">${t.etapa === ETAPAS[0] ? 'Geral' : 'Secretaria'}</span></td><td><span class="st ${stCls(t.status)}">${t.status}</span></td>
+      <td>${t.prazo ? `<span class="${isLate(t) ? 'late' : ''}">${fmtDate(t.prazo)}${isLate(t) ? ' ⚠' : ''}</span>` : '—'}</td></tr>`).join('')}
+  </tbody></table></div>`;
+}
+
+/* ---------- Aba do servidor (planner) ---------- */
+function personView(nome) {
+  const m = team().find((x) => x.nome === nome);
+  if (!m) return '<div class="empty">Servidor não encontrado.</div>';
+  const mine = S.tasks.filter((t) => t.responsavel === nome).sort((a, b) => a.etapa.localeCompare(b.etapa) || a.codigo.localeCompare(b.codigo));
+  const s = stats(mine);
+  const own = S.user.nome === nome;
+  const list = mine.filter((t) => S.fs === 'todas' || t.status === S.fs);
+  const chips = ['todas', ...STATUS].map((x) => {
+    const n = x === 'todas' ? mine.length : mine.filter((t) => t.status === x).length;
+    return `<button class="${S.fs === x ? 'on' : ''}" data-fs="${x}">${x === 'todas' ? 'Todas' : x} (${n})</button>`;
+  }).join('');
+  const groups = ETAPAS.map((e) => {
+    const g = list.filter((t) => t.etapa === e);
+    return g.length ? `<h3 style="margin:18px 0 10px;color:var(--muted);font-size:13px;text-transform:uppercase;letter-spacing:.04em">${e}</h3>${g.map(taskCard).join('')}` : '';
+  }).join('');
+  return `<div class="card person-head">
+      <div class="ring" style="--p:${Math.round(s.pct * 100)}" data-label="${Math.round(s.pct * 100)}%"></div>
+      <div class="grow"><h2 style="font-size:22px;margin-bottom:2px">${esc(nome)} <span class="chip">${esc(m.cargo)}</span></h2>
+        <div style="color:var(--muted);margin-bottom:8px">${s.done} de ${s.base} concluídas · ${s.prog} em andamento · ${s.pend} pendentes</div>${barHtml(s)}</div>
+      ${isAdmin() ? `<button class="btn" data-act="newTask" data-who="${esc(nome)}">＋ Nova atribuição</button>` : ''}
+    </div>
+    ${!own && !isAdmin() ? '<div class="alert info">Você está visualizando as atribuições de outro servidor (somente leitura).</div>' : ''}
+    <div class="chips">${chips}</div>
+    ${groups || '<div class="card empty">Nenhuma atribuição neste filtro.</div>'}`;
+}
+
+function taskCard(t) {
+  const edit = canEdit(t), open = S.open.has(t.docId), adm = isAdmin();
+  return `<div class="task ${sCls(t.status)}" data-id="${esc(t.docId)}">
+    <div class="task-main">
+      <input type="checkbox" data-act="check" ${t.status === 'Concluído' ? 'checked' : ''} ${edit ? '' : 'disabled'} title="${edit ? 'Marcar como concluído' : 'Somente leitura'}">
+      <div><div class="t-title">${esc(t.atividade)}</div>
+        <div class="t-meta"><span class="code">${esc(t.codigo)}</span><span>${esc(t.papel)}</span>
+          ${t.prazo ? `<span class="${isLate(t) ? 'late' : ''}">📅 Prazo ${fmtDate(t.prazo)}${isLate(t) ? ' (atrasado)' : ''}</span>` : ''}
+          ${t.conclusao ? `<span>✅ ${fmtDate(t.conclusao)}</span>` : ''}${t.obs ? '<span>💬 observação</span>' : ''}</div></div>
+      <div class="t-actions">
+        <select data-act="status" ${edit ? '' : 'disabled'}>${STATUS.map((x) => `<option ${x === t.status ? 'selected' : ''}>${x}</option>`).join('')}</select>
+        <button class="icon-btn" data-act="toggle" title="Detalhes">${open ? '▲' : '▼'}</button>
+        ${adm ? `<button class="icon-btn" data-act="editTask" title="Editar">✏️</button><button class="icon-btn danger" data-act="delTask" title="Excluir">🗑</button>` : ''}
+      </div></div>
+    ${open ? `<div class="task-detail f">
+      ${t.criterios ? `<div><label>Observações e critérios</label><div class="crit">${esc(t.criterios)}</div></div>` : ''}
+      <div class="dates">
+        <div><label>Início</label><input type="date" data-field="inicio" value="${esc(t.inicio)}" ${edit ? '' : 'disabled'}></div>
+        <div><label>Prazo ${adm ? '' : '(definido pela chefia)'}</label><input type="date" data-field="prazo" value="${esc(t.prazo)}" ${adm ? '' : 'disabled'}></div>
+        <div><label>Conclusão</label><input type="date" data-field="conclusao" value="${esc(t.conclusao)}" ${edit ? '' : 'disabled'}></div></div>
+      <div><label>Observações do responsável (pendências, divergências, protocolos…)</label><textarea data-field="obs" ${edit ? '' : 'disabled'}>${esc(t.obs)}</textarea></div>
+      ${t.atualizadoEm ? `<div style="font-size:12px;color:var(--muted)">Última atualização: ${new Date(t.atualizadoEm).toLocaleString('pt-BR')} por ${esc(t.atualizadoPor)}</div>` : ''}
+    </div>` : ''}</div>`;
+}
+
+/* ---------- Pendências de distribuição ---------- */
+function pendView() {
+  const adm = isAdmin();
+  const list = S.pend.slice().sort((a, b) => (a.status === 'Resolvido') - (b.status === 'Resolvido') || a.id.localeCompare(b.id));
+  return `<div class="toolbar"><div><h2 style="font-size:20px">Itens sem responsável definido / pontos de atenção</h2>
+    <span style="color:var(--muted)">Atividades do roteiro que precisam de decisão da chefia.</span></div>
+    ${adm ? '<button class="btn" data-act="newPend">＋ Novo ponto</button>' : ''}</div>
+    <div class="card">${list.length ? `<div class="table-wrap"><table><thead><tr><th>ID</th><th>Atividade</th><th>Situação identificada</th><th>Encaminhamento sugerido</th><th>Status</th>${adm ? '<th></th>' : ''}</tr></thead><tbody>
+    ${list.map((p) => `<tr data-pid="${esc(p.id)}"><td><span class="code">${esc(p.id)}</span></td><td><b>${esc(p.atividade)}</b></td><td>${esc(p.situacao)}</td><td>${esc(p.encaminhamento)}</td>
+      <td>${adm ? `<select data-act="pendStatus" class="f">${PEND_STATUS.map((x) => `<option ${x === p.status ? 'selected' : ''}>${x}</option>`).join('')}</select>` : `<span class="st ${p.status === 'Resolvido' ? 'st-Concluído' : 'st-Pendente'}">${esc(p.status)}</span>`}</td>
+      ${adm ? `<td style="white-space:nowrap"><button class="icon-btn" data-act="assignPend">Atribuir…</button> <button class="icon-btn danger" data-act="delPend">🗑</button></td>` : ''}</tr>`).join('')}
+    </tbody></table></div>` : '<div class="empty">Nenhum ponto de atenção cadastrado.</div>'}</div>`;
+}
+
+/* ---------- Administração ---------- */
+function adminView() {
+  const c = cfg();
+  return `<div class="two">
+    <div class="card"><h2>Competência</h2>
+      <p style="margin-top:0;color:var(--muted)">Competência padrão para todos: <b>${fmtComp(c.atual)}</b></p>
+      <div class="inline"><button class="btn sec" data-act="setAtual">Definir ${fmtComp(S.comp)} como padrão</button></div>
+      <hr style="border:0;border-top:1px solid var(--line);margin:16px 0">
+      <h3 style="font-size:14px;margin-bottom:8px">Abrir novo mês</h3>
+      <p style="margin:0 0 10px;color:var(--muted);font-size:13px">Copia todas as atribuições de <b>${fmtComp(S.comp)}</b> para o novo mês, zerando status, datas e observações.</p>
+      <div class="inline f"><div><label>Novo mês</label><input type="month" id="newComp"></div><button class="btn" data-act="newComp">Criar</button></div>
+      ${!S.tasks.length ? `<hr style="border:0;border-top:1px solid var(--line);margin:16px 0"><button class="btn" data-act="seed">Carregar atribuições da planilha em ${fmtComp(S.comp)}</button>` : ''}
+    </div>
+    <div class="card"><h2>Equipe (abas do painel)</h2>
+      ${c.equipe.map((m, i) => `<div class="inline" style="margin-bottom:6px"><span style="flex:1"><b>${esc(m.nome)}</b> <span class="chip">${esc(m.cargo)}</span></span>
+        <button class="icon-btn danger" data-act="delMember" data-i="${i}" title="Remover">🗑</button></div>`).join('')}
+      <div class="inline f" style="margin-top:12px"><div><label>Nome</label><input id="mNome"></div><div><label>Cargo</label><input id="mCargo" value="Administrativo"></div><button class="btn" data-act="addMember">Adicionar</button></div>
+      <p style="font-size:12px;color:var(--muted);margin-bottom:0">O nome precisa ser igual ao usado no cadastro de acesso abaixo.</p>
+    </div>
+  </div>
+  <div class="card" style="margin-top:16px"><h2>Contas de acesso</h2>
+    <div class="table-wrap"><table><thead><tr><th>Nome</th><th>E-mail</th><th>Perfil</th><th></th></tr></thead><tbody>
+    ${S.users.map((u) => `<tr data-uid="${esc(u.uid)}"><td>${esc(u.nome)}</td><td>${esc(u.email)}</td>
+      <td><select data-act="userPerfil" class="f"><option value="servidor" ${u.perfil === 'servidor' ? 'selected' : ''}>Servidor</option><option value="admin" ${u.perfil === 'admin' ? 'selected' : ''}>Administrador</option></select></td>
+      <td>${u.uid === S.user.uid ? '' : '<button class="icon-btn danger" data-act="delUser">Remover acesso</button>'}</td></tr>`).join('')}
+    </tbody></table></div>
+    <h3 style="font-size:14px;margin:18px 0 8px">Criar novo acesso</h3>
+    <div class="inline f">
+      <div><label>Servidor</label><select id="aNome">${c.equipe.map((m) => `<option>${esc(m.nome)}</option>`).join('')}</select></div>
+      <div><label>E-mail</label><input id="aEmail" type="email"></div>
+      <div><label>Senha inicial (mín. 6)</label><input id="aPass" type="text"></div>
+      <div><label>Perfil</label><select id="aPerfil"><option value="servidor">Servidor</option><option value="admin">Administrador</option></select></div>
+      <button class="btn" data-act="addUser">Criar acesso</button></div>
+  </div>`;
+}
+
+/* ---------- Modal ---------- */
+function modal(html) { const m = $('#modal'); m.innerHTML = `<div class="modal">${html}</div>`; m.hidden = false; }
+function closeModal() { $('#modal').hidden = true; $('#modal').innerHTML = ''; }
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => (t.hidden = true), 2600); }
+const guard = async (fn) => { try { await fn(); } catch (e) { console.error(e); toast('Erro: ' + (e.message || e.code || 'não foi possível salvar')); } };
+
+function taskModal(task, prefill = {}) {
+  const edit = !!task;
+  const t = task || { codigo: '', etapa: ETAPAS[0], atividade: '', papel: 'Responsável', criterios: '', prazo: '', responsavel: '', ...prefill };
+  modal(`<h2>${edit ? 'Editar atribuição' : 'Nova atribuição'}</h2>
+    <form id="taskForm" class="f" data-old="${esc(task?.docId || '')}">
+      <div class="two"><div><label>Código</label><input name="codigo" value="${esc(t.codigo)}" placeholder="Ex.: G29" required></div>
+        <div><label>Etapa</label><select name="etapa">${ETAPAS.map((e) => `<option ${e === t.etapa ? 'selected' : ''}>${e}</option>`).join('')}</select></div></div>
+      <div><label>Atividade / conferência</label><input name="atividade" value="${esc(t.atividade)}" required></div>
+      <div class="two"><div><label>Papel</label><select name="papel">${['Responsável', 'Conferência', 'Responsável pelo próprio assunto'].map((e) => `<option ${e === t.papel ? 'selected' : ''}>${e}</option>`).join('')}</select></div>
+        <div><label>Prazo</label><input type="date" name="prazo" value="${esc(t.prazo)}"></div></div>
+      <div><label>${edit ? 'Responsável' : 'Responsável(is) — pode marcar mais de um'}</label>
+        ${edit ? `<select name="responsavel">${team().map((m) => `<option ${m.nome === t.responsavel ? 'selected' : ''}>${esc(m.nome)}</option>`).join('')}</select>`
+          : `<div class="checks">${team().map((m) => `<label><input type="checkbox" name="resp" value="${esc(m.nome)}" ${m.nome === t.responsavel ? 'checked' : ''}> ${esc(m.nome)}</label>`).join('')}</div>`}</div>
+      <div><label>Observações e critérios</label><textarea name="criterios">${esc(t.criterios)}</textarea></div>
+      <div class="actions"><button type="button" class="btn sec" data-act="closeModal">Cancelar</button><button class="btn">Salvar</button></div>
+    </form>`);
+}
+
+/* ---------- Eventos ---------- */
+const taskOf = (el) => S.tasks.find((t) => t.docId === el.closest('[data-id]')?.dataset.id);
+const stamp = () => ({ atualizadoEm: new Date().toISOString(), atualizadoPor: S.user.nome });
+
+document.addEventListener('click', (e) => {
+  const q = e.target.closest('[data-quick]');
+  if (q) { $('#lgEmail').value = q.dataset.quick; $('#lgPass').value = '1234'; return; }
+  const g = e.target.closest('[data-go]');
+  if (g && !e.target.closest('select,button[data-act],input')) { go(g.dataset.go); return; }
+  const f = e.target.closest('[data-fs]');
+  if (f) { S.fs = f.dataset.fs; render(); return; }
+  const a = e.target.closest('[data-act]');
+  if (a) act(a, e);
+});
+
+async function act(el, ev) {
+  const a = el.dataset.act;
+  const t = ['toggle', 'editTask', 'delTask'].includes(a) ? taskOf(el) : null;
+  switch (a) {
+    case 'logout': return S.store.logout();
+    case 'reset': ev.preventDefault(); {
+      const email = $('#lgEmail').value; if (!email) { S.loginMsg = 'Digite seu e-mail e clique novamente em "Esqueci minha senha".'; return (render()); }
+      return guard(async () => { await S.store.resetPassword(email); S.loginMsg = ''; toast('Enviamos um e-mail para redefinir a senha.'); });
+    }
+    case 'toggle': S.open.has(t.docId) ? S.open.delete(t.docId) : S.open.add(t.docId); return render();
+    case 'closeModal': return closeModal();
+    case 'newTask': return taskModal(null, { responsavel: el.dataset.who });
+    case 'editTask': return taskModal(t);
+    case 'delTask': if (confirm(`Excluir a atribuição "${t.atividade}" de ${t.responsavel}?`)) guard(() => S.store.delTask(t.docId)); return;
+    case 'newPend': return modal(`<h2>Novo ponto de atenção</h2><form id="pendForm" class="f">
+      <div class="two"><div><label>ID</label><input name="id" required placeholder="Ex.: G29"></div><div><label>Status</label><select name="status">${PEND_STATUS.map((x) => `<option>${x}</option>`).join('')}</select></div></div>
+      <div><label>Atividade</label><input name="atividade" required></div><div><label>Situação identificada</label><textarea name="situacao"></textarea></div>
+      <div><label>Encaminhamento sugerido</label><textarea name="encaminhamento"></textarea></div>
+      <div class="actions"><button type="button" class="btn sec" data-act="closeModal">Cancelar</button><button class="btn">Salvar</button></div></form>`);
+    case 'assignPend': {
+      const p = S.pend.find((x) => x.id === el.closest('[data-pid]').dataset.pid);
+      return taskModal(null, { codigo: p.id, atividade: p.atividade, criterios: p.situacao });
+    }
+    case 'delPend': { const id = el.closest('[data-pid]').dataset.pid; if (confirm('Excluir este ponto de atenção?')) guard(() => S.store.delPend(id)); return; }
+    case 'seed': return guard(async () => {
+      if (!confirm(`Carregar as ${SEED.tarefas.length} atribuições da planilha em ${fmtComp(S.comp)}?`)) return;
+      const c = cfg();
+      await S.store.setConfig({ atual: c.atual, competencias: c.competencias.includes(S.comp) ? c.competencias : [...c.competencias, S.comp], equipe: c.equipe });
+      await S.store.setTasks(buildSeedTasks(S.comp));
+      for (const p of SEED.pendencias) if (!S.pend.find((x) => x.id === p.id)) await S.store.setPend(p);
+      toast('Atribuições carregadas.');
+    });
+    case 'setAtual': return guard(async () => { await S.store.setConfig({ ...baseCfg(), atual: S.comp }); toast('Competência padrão atualizada.'); });
+    case 'newComp': {
+      const v = $('#newComp').value; if (!v) return toast('Escolha o mês.');
+      const c = cfg(); if (c.competencias.includes(v)) return toast('Essa competência já existe.');
+      return guard(async () => {
+        const novos = S.tasks.map((t) => newTask(v, { ...t, status: 'Pendente', inicio: '', prazo: '', conclusao: '', obs: '' }));
+        await S.store.setConfig({ ...baseCfg(), competencias: [...c.competencias, v], atual: v });
+        await S.store.setTasks(novos); S.comp = v; resubTasks(); toast(`Competência ${fmtComp(v)} criada.`);
+      });
+    }
+    case 'addMember': {
+      const nome = $('#mNome').value.trim(), cargo = $('#mCargo').value.trim() || 'Administrativo';
+      if (!nome) return; const c = cfg();
+      if (c.equipe.some((m) => m.nome.toLowerCase() === nome.toLowerCase())) return toast('Já existe alguém com esse nome.');
+      return guard(() => S.store.setConfig({ ...baseCfg(), equipe: [...c.equipe, { nome, cargo }] }));
+    }
+    case 'delMember': {
+      const m = cfg().equipe[+el.dataset.i];
+      if (S.tasks.some((t) => t.responsavel === m.nome)) return toast('Essa pessoa ainda tem atribuições. Reatribua ou exclua antes de remover.');
+      if (confirm(`Remover ${m.nome} da equipe?`)) guard(() => S.store.setConfig({ ...baseCfg(), equipe: cfg().equipe.filter((x) => x !== m && x.nome !== m.nome) }));
+      return;
+    }
+    case 'addUser': {
+      const nome = $('#aNome').value, email = $('#aEmail').value, pass = $('#aPass').value, perfil = $('#aPerfil').value;
+      if (!email || pass.length < 6) return toast('Informe e-mail e senha com no mínimo 6 caracteres.');
+      return guard(async () => { await S.store.createAccount(email, pass, nome, perfil); $('#aEmail').value = ''; $('#aPass').value = ''; toast('Acesso criado.'); });
+    }
+    case 'delUser': { const row = el.closest('[data-uid]'); if (confirm('Remover o acesso deste usuário?')) guard(() => S.store.delUser(row.dataset.uid)); return; }
+  }
+}
+// Mantém campos existentes da configuração ao gravar (importante na 1ª gravação)
+const baseCfg = () => { const c = cfg(); return { atual: c.atual, competencias: c.competencias, equipe: c.equipe }; };
+
+document.addEventListener('change', (e) => {
+  const el = e.target, a = el.dataset.act;
+  if (a === 'check' || a === 'status') {
+    const t = taskOf(el); if (!t) return;
+    const s = a === 'check' ? (el.checked ? 'Concluído' : t.inicio ? 'Em andamento' : 'Pendente') : el.value;
+    guard(() => S.store.patchTask(t.docId, { ...statusPatch(t, s), ...stamp() }));
+  } else if (el.dataset.field) {
+    const t = taskOf(el); if (!t) return;
+    guard(() => S.store.patchTask(t.docId, { [el.dataset.field]: el.value, ...stamp() })).then(() => el.dataset.field === 'obs' && toast('Observação salva.'));
+  } else if (a === 'pendStatus') {
+    const p = S.pend.find((x) => x.id === el.closest('[data-pid]').dataset.pid);
+    guard(() => S.store.setPend({ ...p, status: el.value }));
+  } else if (a === 'userPerfil') {
+    guard(() => S.store.setUser(el.closest('[data-uid]').dataset.uid, { perfil: el.value }));
+  } else if (el.id === 'selComp') {
+    S.comp = el.value; S.tasks = []; resubTasks(); render();
+  } else if (el.id === 'fpServ') { S.fp.serv = el.value; $('#painelTable').innerHTML = painelTable(); }
+  else if (el.id === 'fpStatus') { S.fp.status = el.value; $('#painelTable').innerHTML = painelTable(); }
+  else if (el.id === 'fpEtapa') { S.fp.etapa = el.value; $('#painelTable').innerHTML = painelTable(); }
+});
+document.addEventListener('input', (e) => {
+  if (e.target.id === 'fpQ') { S.fp.q = e.target.value; $('#painelTable').innerHTML = painelTable(); }
+});
+
+document.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  if (f.id === 'loginForm') {
+    try { S.loginMsg = ''; await S.store.login($('#lgEmail').value, $('#lgPass').value); }
+    catch (err) { S.loginMsg = loginError(err); render(); }
+  } else if (f.id === 'taskForm') {
+    const d = Object.fromEntries(new FormData(f));
+    const old = f.dataset.old ? S.tasks.find((t) => t.docId === f.dataset.old) : null;
+    guard(async () => {
+      if (old) {
+        const upd = { ...old, ...d, codigo: d.codigo.trim() };
+        upd.docId = docIdOf(S.comp, upd.responsavel, upd.codigo);
+        if (upd.docId !== old.docId) { if (S.tasks.some((t) => t.docId === upd.docId)) throw new Error('Já existe essa atribuição para o responsável.'); await S.store.setTask(upd); await S.store.delTask(old.docId); }
+        else await S.store.setTask(upd);
+      } else {
+        const resp = new FormData(f).getAll('resp');
+        if (!resp.length) throw new Error('Escolha ao menos um responsável.');
+        const list = resp.filter((r) => !S.tasks.some((t) => t.docId === docIdOf(S.comp, r, d.codigo))).map((r) => newTask(S.comp, { ...d, codigo: d.codigo.trim(), responsavel: r }));
+        if (!list.length) throw new Error('Essa atribuição já existe para os responsáveis escolhidos.');
+        await S.store.setTasks(list);
+      }
+      closeModal(); toast('Atribuição salva.');
+    });
+  } else if (f.id === 'pendForm') {
+    const d = Object.fromEntries(new FormData(f));
+    guard(async () => { await S.store.setPend({ ...d, id: d.id.trim() }); closeModal(); });
+  }
+});
+$('#modal').addEventListener('mousedown', (e) => { if (e.target.id === 'modal') closeModal(); });
+
+boot();
+
+// Armazenamento real: Firebase Authentication + Cloud Firestore
+import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
+import {
+  getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged,
+  createUserWithEmailAndPassword, sendPasswordResetEmail,
+} from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
+import {
+  getFirestore, collection, doc, getDoc, setDoc, updateDoc, deleteDoc,
+  onSnapshot, query, where, writeBatch,
+} from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+import { clean } from './model.js';
+
+export function createStore(cfg) {
+  const app = initializeApp(cfg);
+  const auth = getAuth(app);
+  const db = getFirestore(app);
+  const err = (e) => console.error(e);
+
+  return {
+    mode: 'firebase',
+    onAuth(cb) {
+      return onAuthStateChanged(auth, async (u) => {
+        if (!u) return cb(null);
+        try {
+          const s = await getDoc(doc(db, 'usuarios', u.uid));
+          cb(s.exists() ? { uid: u.uid, email: u.email, ...s.data() } : { uid: u.uid, email: u.email, semPerfil: true });
+        } catch (e) { err(e); cb({ uid: u.uid, email: u.email, semPerfil: true }); }
+      });
+    },
+    login: (email, senha) => signInWithEmailAndPassword(auth, email.trim(), senha),
+    logout: () => signOut(auth),
+    resetPassword: (email) => sendPasswordResetEmail(auth, email.trim()),
+
+    subConfig: (cb) => onSnapshot(doc(db, 'config', 'geral'), (s) => cb(s.exists() ? s.data() : null), err),
+    subUsers: (cb) => onSnapshot(collection(db, 'usuarios'), (s) => cb(s.docs.map((d) => ({ uid: d.id, ...d.data() }))), err),
+    subTasks: (comp, cb) =>
+      onSnapshot(query(collection(db, 'tarefas'), where('competencia', '==', comp)),
+        (s) => cb(s.docs.map((d) => ({ docId: d.id, ...d.data() }))), err),
+    subPend: (cb) => onSnapshot(collection(db, 'pendencias'), (s) => cb(s.docs.map((d) => ({ ...d.data() }))), err),
+
+    setTask: (t) => setDoc(doc(db, 'tarefas', t.docId), clean(t)),
+    patchTask: (docId, patch) => updateDoc(doc(db, 'tarefas', docId), patch),
+    delTask: (docId) => deleteDoc(doc(db, 'tarefas', docId)),
+    async setTasks(list) {
+      for (let i = 0; i < list.length; i += 400) {
+        const b = writeBatch(db);
+        list.slice(i, i + 400).forEach((t) => b.set(doc(db, 'tarefas', t.docId), clean(t)));
+        await b.commit();
+      }
+    },
+    setPend: (p) => setDoc(doc(db, 'pendencias', p.id), p),
+    delPend: (id) => deleteDoc(doc(db, 'pendencias', id)),
+    setConfig: (patch) => setDoc(doc(db, 'config', 'geral'), patch, { merge: true }),
+
+    // Cria o login em um app secundário para não deslogar o administrador
+    async createAccount(email, senha, nome, perfil) {
+      const sec = initializeApp(cfg, 'secundario-' + Date.now());
+      const secAuth = getAuth(sec);
+      const cred = await createUserWithEmailAndPassword(secAuth, email.trim(), senha);
+      await signOut(secAuth);
+      await setDoc(doc(db, 'usuarios', cred.user.uid), { email: email.trim().toLowerCase(), nome, perfil });
+    },
+    setUser: (uid, patch) => updateDoc(doc(db, 'usuarios', uid), patch),
+    delUser: (uid) => deleteDoc(doc(db, 'usuarios', uid)),
+  };
+}
+
+// Gerado a partir da planilha Planner_Fechamento_Folha_Pagamento.xlsx
+export const SEED = {
+ "equipe": [
+  {
+   "nome": "Rennan",
+   "cargo": "Chefe"
+  },
+  {
+   "nome": "Daynister",
+   "cargo": "Contador"
+  },
+  {
+   "nome": "Eliane",
+   "cargo": "Administrativo"
+  },
+  {
+   "nome": "Lidy",
+   "cargo": "Administrativo"
+  },
+  {
+   "nome": "Lilian",
+   "cargo": "Administrativo"
+  },
+  {
+   "nome": "Julia",
+   "cargo": "Administrativo"
+  }
+ ],
+ "tarefas": [
+  {
+   "codigo": "G07",
+   "etapa": "Conferência geral",
+   "atividade": "Portarias — lançamentos",
+   "papel": "Conferência",
+   "criterios": "",
+   "responsavel": "Rennan"
+  },
+  {
+   "codigo": "G08",
+   "etapa": "Conferência geral",
+   "atividade": "Restituições e mandados",
+   "papel": "Responsável",
+   "criterios": "",
+   "responsavel": "Rennan"
+  },
+  {
+   "codigo": "G10",
+   "etapa": "Conferência geral",
+   "atividade": "Pensões",
+   "papel": "Responsável",
+   "criterios": "",
+   "responsavel": "Rennan"
+  },
+  {
+   "codigo": "G27",
+   "etapa": "Conferência geral",
+   "atividade": "Resposta dos 1DOC",
+   "papel": "Responsável pelo próprio assunto",
+   "criterios": "Cada integrante responde sobre seu próprio assunto.",
+   "responsavel": "Rennan"
+  },
+  {
+   "codigo": "S07",
+   "etapa": "Conferência por secretaria",
+   "atividade": "Base de previdência — INSS, SERRAPREV e previdência complementar",
+   "papel": "Responsável",
+   "criterios": "",
+   "responsavel": "Rennan"
+  },
+  {
+   "codigo": "G03",
+   "etapa": "Conferência geral",
+   "atividade": "Admitidos / contas / GFIP aposentadoria especial",
+   "papel": "Responsável",
+   "criterios": "Amanda não integra mais a equipe; parcela de apoio precisa ser redistribuída.",
+   "responsavel": "Daynister"
+  },
+  {
+   "codigo": "G04",
+   "etapa": "Conferência geral",
+   "atividade": "Rescindidos / readmitidos no mês",
+   "papel": "Responsável",
+   "criterios": "",
+   "responsavel": "Daynister"
+  },
+  {
+   "codigo": "G09",
+   "etapa": "Conferência geral",
+   "atividade": "Restituição ao erário",
+   "papel": "Responsável",
+   "criterios": "",
+   "responsavel": "Daynister"
+  },
+  {
+   "codigo": "G26",
+   "etapa": "Conferência geral",
+   "atividade": "Servidores com mais de 1 vínculo",
+   "papel": "Responsável",
+   "criterios": "",
+   "responsavel": "Daynister"
+  },
+  {
+   "codigo": "G27",
+   "etapa": "Conferência geral",
+   "atividade": "Resposta dos 1DOC",
+   "papel": "Responsável pelo próprio assunto",
+   "criterios": "Cada integrante responde sobre seu próprio assunto.",
+   "responsavel": "Daynister"
+  },
+  {
+   "codigo": "G05",
+   "etapa": "Conferência geral",
+   "atividade": "Auxílio-doença",
+   "papel": "Responsável",
+   "criterios": "",
+   "responsavel": "Eliane"
+  },
+  {
+   "codigo": "G07",
+   "etapa": "Conferência geral",
+   "atividade": "Portarias — lançamentos",
+   "papel": "Responsável",
+   "criterios": "",
+   "responsavel": "Eliane"
+  },
+  {
+   "codigo": "G09",
+   "etapa": "Conferência geral",
+   "atividade": "Restituição ao erário",
+   "papel": "Responsável",
+   "criterios": "",
+   "responsavel": "Eliane"
+  },
+  {
+   "codigo": "G13",
+   "etapa": "Conferência geral",
+   "atividade": "Termos aditivos — lançamentos",
+   "papel": "Conferência",
+   "criterios": "",
+   "responsavel": "Eliane"
+  },
+  {
+   "codigo": "G15",
+   "etapa": "Conferência geral",
+   "atividade": "Restituição de diárias e adiantamento de viagem",
+   "papel": "Responsável",
+   "criterios": "",
+   "responsavel": "Eliane"
+  },
+  {
+   "codigo": "G16",
+   "etapa": "Conferência geral",
+   "atividade": "Honorários, COMTISEG e jeton",
+   "papel": "Responsável",
+   "criterios": "",
+   "responsavel": "Eliane"
+  },
+  {
+   "codigo": "G17",
+   "etapa": "Conferência geral",
+   "atividade": "Arquivo da folha — fechamento",
+   "papel": "Responsável",
+   "criterios": "",
+   "responsavel": "Eliane"
+  },
+  {
+   "codigo": "G19",
+   "etapa": "Conferência geral",
+   "atividade": "Previdência outra entidade",
+   "papel": "Responsável",
+   "criterios": "",
+   "responsavel": "Eliane"
+  },
+  {
+   "codigo": "G27",
+   "etapa": "Conferência geral",
+   "atividade": "Resposta dos 1DOC",
+   "papel": "Responsável pelo próprio assunto",
+   "criterios": "Cada integrante responde sobre seu próprio assunto.",
+   "responsavel": "Eliane"
+  },
+  {
+   "codigo": "G28",
+   "etapa": "Conferência geral",
+   "atividade": "Horas extras e adicional noturno — refs. 1369, 872 e 874",
+   "papel": "Responsável",
+   "criterios": "Verificar todos que estão com horas judicial; relação de servidores no campo de observações. Servidores: 101555 — FABIO APARECIDO MUCUTA; 107988 — LIDIA MARIA KROHLING MOTA; 4358 — NATALIA SANTANA DUTRA; 101283 — JULIANA HERRERO DA SILVA; 102288 — HAIRES RIBEIRO DA SILVA; 1579 — JOSE APARECIDO DE LIMA; 103925 — LEILA KATIA VIAN; 102284 — APARECIDA FERREIRA DA SILVA; 103540 — ELISANGELA PIRES; 103381 — EDNA ROGERIA DE ALMEIDA; 1950 — RAQUEL DE JESUS SOARES; 101730 — MARIA DE SOUZA BENITES; 5267 — MARIA APARECIDA DE ABREU GOMES QUEIROZ; 103647 — EDISEL PEREIRA DOS SANTOS; 101477 — MIRIELE DAIANE PEREIRA; 103595 — KEDMA DAYSA MARTINS SOUZA; 101485 — ANNA CAROLINE ARMILIATO DA CUNHA; 103585 — JUSCILENIA PINHEIRO DE JESUS ALVES; 1939 — ELIZETE DA SILVA BRANDAO; 103575 — JAKELINE LIMA GOMES; 4386 — STELLA GIANSANTE; 103064 — MONICA APARECIDA BURGOS ALEXANDRE; 1908 — CLAUDEMIR DE SOUZA; 001710 — MARIA ROSANGELA CORREA; 107756 — RICARDO ISSAO YOSHITAKE; 101631 — FABIO JOSE MENDES DE SOUZA; 101482 — SARA DE ALMEIDA ALVES SIMÕES OLIVEIRA; 1078 — ADAO VIEIRA PEREIRA; 005267 — MARIA APARECIDA DE ABREU GOMES QUEIROZ; 001110 — ELISANGELA PESSOA DE LIMA (adicional noturno calculado normalmente conforme decisão; alterar evento somente de horas extras)",
+   "responsavel": "Eliane"
+  },
+  {
+   "codigo": "S01",
+   "etapa": "Conferência por secretaria",
+   "atividade": "Pasta de lançamentos do mês seguinte",
+   "papel": "Responsável",
+   "criterios": "",
+   "responsavel": "Eliane"
+  },
+  {
+   "codigo": "S03",
+   "etapa": "Conferência por secretaria",
+   "atividade": "Horas extras, adicional noturno e faltas",
+   "papel": "Responsável",
+   "criterios": "",
+   "responsavel": "Eliane"
+  },
+  {
+   "codigo": "G01",
+   "etapa": "Conferência geral",
+   "atividade": "Lançamentos ASOs admitidos",
+   "papel": "Responsável",
+   "criterios": "No documento: Lidiane + Lilian + [terceiro nome não informado].",
+   "responsavel": "Lidy"
+  },
+  {
+   "codigo": "G02",
+   "etapa": "Conferência geral",
+   "atividade": "Estouro do mês (cód. 918)",
+   "papel": "Responsável",
+   "criterios": "",
+   "responsavel": "Lidy"
+  },
+  {
+   "codigo": "G05",
+   "etapa": "Conferência geral",
+   "atividade": "Auxílio-doença",
+   "papel": "Responsável",
+   "criterios": "",
+   "responsavel": "Lidy"
+  },
+  {
+   "codigo": "G06",
+   "etapa": "Conferência geral",
+   "atividade": "Licença-maternidade",
+   "papel": "Responsável",
+   "criterios": "",
+   "responsavel": "Lidy"
+  },
+  {
+   "codigo": "G07",
+   "etapa": "Conferência geral",
+   "atividade": "Portarias — lançamentos",
+   "papel": "Responsável",
+   "criterios": "",
+   "responsavel": "Lidy"
+  },
+  {
+   "codigo": "G12",
+   "etapa": "Conferência geral",
+   "atividade": "Relatório SSERP",
+   "papel": "Responsável",
+   "criterios": "",
+   "responsavel": "Lidy"
+  },
+  {
+   "codigo": "G14",
+   "etapa": "Conferência geral",
+   "atividade": "Adiantamento de 13º salário c/c relatório do mês anterior — lançamento",
+   "papel": "Conferência",
+   "criterios": "",
+   "responsavel": "Lidy"
+  },
+  {
+   "codigo": "G16",
+   "etapa": "Conferência geral",
+   "atividade": "Honorários, COMTISEG e jeton",
+   "papel": "Responsável",
+   "criterios": "",
+   "responsavel": "Lidy"
+  },
+  {
+   "codigo": "G17",
+   "etapa": "Conferência geral",
+   "atividade": "Arquivo da folha — fechamento",
+   "papel": "Responsável",
+   "criterios": "",
+   "responsavel": "Lidy"
+  },
+  {
+   "codigo": "G18",
+   "etapa": "Conferência geral",
+   "atividade": "Abono permanência (cód. 155)",
+   "papel": "Responsável",
+   "criterios": "",
+   "responsavel": "Lidy"
+  },
+  {
+   "codigo": "G20",
+   "etapa": "Conferência geral",
+   "atividade": "Vacância",
+   "papel": "Responsável",
+   "criterios": "",
+   "responsavel": "Lidy"
+  },
+  {
+   "codigo": "G22",
+   "etapa": "Conferência geral",
+   "atividade": "Licença qualificação profissional",
+   "papel": "Responsável",
+   "criterios": "",
+   "responsavel": "Lidy"
+  },
+  {
+   "codigo": "G23",
+   "etapa": "Conferência geral",
+   "atividade": "Cedência",
+   "papel": "Responsável",
+   "criterios": "",
+   "responsavel": "Lidy"
+  },
+  {
+   "codigo": "G27",
+   "etapa": "Conferência geral",
+   "atividade": "Resposta dos 1DOC",
+   "papel": "Responsável pelo próprio assunto",
+   "criterios": "Cada integrante responde sobre seu próprio assunto.",
+   "responsavel": "Lidy"
+  },
+  {
+   "codigo": "S02",
+   "etapa": "Conferência por secretaria",
+   "atividade": "Licença-prêmio",
+   "papel": "Responsável",
+   "criterios": "",
+   "responsavel": "Lidy"
+  },
+  {
+   "codigo": "S06",
+   "etapa": "Conferência por secretaria",
+   "atividade": "Aplicação de teto",
+   "papel": "Responsável",
+   "criterios": "",
+   "responsavel": "Lidy"
+  },
+  {
+   "codigo": "S08",
+   "etapa": "Conferência por secretaria",
+   "atividade": "Consignados com banco gerenciado pela Digital Consig",
+   "papel": "Responsável",
+   "criterios": "",
+   "responsavel": "Lidy"
+  },
+  {
+   "codigo": "G01",
+   "etapa": "Conferência geral",
+   "atividade": "Lançamentos ASOs admitidos",
+   "papel": "Responsável",
+   "criterios": "No documento: Lidiane + Lilian + [terceiro nome não informado].",
+   "responsavel": "Lilian"
+  },
+  {
+   "codigo": "G13",
+   "etapa": "Conferência geral",
+   "atividade": "Termos aditivos — lançamentos",
+   "papel": "Responsável",
+   "criterios": "",
+   "responsavel": "Lilian"
+  },
+  {
+   "codigo": "G14",
+   "etapa": "Conferência geral",
+   "atividade": "Adiantamento de 13º salário c/c relatório do mês anterior — lançamento",
+   "papel": "Responsável",
+   "criterios": "",
+   "responsavel": "Lilian"
+  },
+  {
+   "codigo": "G16",
+   "etapa": "Conferência geral",
+   "atividade": "Honorários, COMTISEG e jeton",
+   "papel": "Responsável",
+   "criterios": "",
+   "responsavel": "Lilian"
+  },
+  {
+   "codigo": "G17",
+   "etapa": "Conferência geral",
+   "atividade": "Arquivo da folha — fechamento",
+   "papel": "Responsável",
+   "criterios": "",
+   "responsavel": "Lilian"
+  },
+  {
+   "codigo": "G21",
+   "etapa": "Conferência geral",
+   "atividade": "Licença de interesse particular",
+   "papel": "Responsável",
+   "criterios": "",
+   "responsavel": "Lilian"
+  },
+  {
+   "codigo": "G27",
+   "etapa": "Conferência geral",
+   "atividade": "Resposta dos 1DOC",
+   "papel": "Responsável pelo próprio assunto",
+   "criterios": "Cada integrante responde sobre seu próprio assunto.",
+   "responsavel": "Lilian"
+  },
+  {
+   "codigo": "G28",
+   "etapa": "Conferência geral",
+   "atividade": "Horas extras e adicional noturno — refs. 1369, 872 e 874",
+   "papel": "Responsável",
+   "criterios": "Verificar todos que estão com horas judicial; relação de servidores no campo de observações. Servidores: 101555 — FABIO APARECIDO MUCUTA; 107988 — LIDIA MARIA KROHLING MOTA; 4358 — NATALIA SANTANA DUTRA; 101283 — JULIANA HERRERO DA SILVA; 102288 — HAIRES RIBEIRO DA SILVA; 1579 — JOSE APARECIDO DE LIMA; 103925 — LEILA KATIA VIAN; 102284 — APARECIDA FERREIRA DA SILVA; 103540 — ELISANGELA PIRES; 103381 — EDNA ROGERIA DE ALMEIDA; 1950 — RAQUEL DE JESUS SOARES; 101730 — MARIA DE SOUZA BENITES; 5267 — MARIA APARECIDA DE ABREU GOMES QUEIROZ; 103647 — EDISEL PEREIRA DOS SANTOS; 101477 — MIRIELE DAIANE PEREIRA; 103595 — KEDMA DAYSA MARTINS SOUZA; 101485 — ANNA CAROLINE ARMILIATO DA CUNHA; 103585 — JUSCILENIA PINHEIRO DE JESUS ALVES; 1939 — ELIZETE DA SILVA BRANDAO; 103575 — JAKELINE LIMA GOMES; 4386 — STELLA GIANSANTE; 103064 — MONICA APARECIDA BURGOS ALEXANDRE; 1908 — CLAUDEMIR DE SOUZA; 001710 — MARIA ROSANGELA CORREA; 107756 — RICARDO ISSAO YOSHITAKE; 101631 — FABIO JOSE MENDES DE SOUZA; 101482 — SARA DE ALMEIDA ALVES SIMÕES OLIVEIRA; 1078 — ADAO VIEIRA PEREIRA; 005267 — MARIA APARECIDA DE ABREU GOMES QUEIROZ; 001110 — ELISANGELA PESSOA DE LIMA (adicional noturno calculado normalmente conforme decisão; alterar evento somente de horas extras)",
+   "responsavel": "Lilian"
+  },
+  {
+   "codigo": "S03",
+   "etapa": "Conferência por secretaria",
+   "atividade": "Horas extras, adicional noturno e faltas",
+   "papel": "Responsável",
+   "criterios": "",
+   "responsavel": "Lilian"
+  },
+  {
+   "codigo": "S05",
+   "etapa": "Conferência por secretaria",
+   "atividade": "Adicional de produtividade (fiscais)",
+   "papel": "Responsável",
+   "criterios": "",
+   "responsavel": "Lilian"
+  },
+  {
+   "codigo": "G27",
+   "etapa": "Conferência geral",
+   "atividade": "Resposta dos 1DOC",
+   "papel": "Responsável pelo próprio assunto",
+   "criterios": "Cada integrante responde sobre seu próprio assunto.",
+   "responsavel": "Julia"
+  }
+ ],
+ "pendencias": [
+  {
+   "id": "G01",
+   "atividade": "Lançamentos ASOs admitidos",
+   "situacao": "O roteiro indica Lidy + Lilian + um terceiro nome não identificado.",
+   "encaminhamento": "Definir se há terceiro responsável ou se permanece apenas Lidy e Lilian.",
+   "status": "A definir"
+  },
+  {
+   "id": "G03",
+   "atividade": "Admitidos / contas / GFIP aposentadoria especial",
+   "situacao": "Amanda e Daynister; Amanda não integra mais a equipe.",
+   "encaminhamento": "Definir quem assumirá a parcela de apoio anteriormente atribuída à Amanda.",
+   "status": "A definir"
+  },
+  {
+   "id": "G11",
+   "atividade": "Relatório Cooperserra",
+   "situacao": "Observação original: “não está tendo observar”.",
+   "encaminhamento": "Confirmar se permanece não aplicável nesta competência.",
+   "status": "A confirmar"
+  },
+  {
+   "id": "G24",
+   "atividade": "Conferência de holerite — menor de R$ 300,00",
+   "situacao": "O roteiro não informa responsável.",
+   "encaminhamento": "Distribuir entre os integrantes da equipe.",
+   "status": "A definir"
+  },
+  {
+   "id": "G25",
+   "atividade": "Conferir holerite ATS 856",
+   "situacao": "O roteiro não informa responsável.",
+   "encaminhamento": "Distribuir entre os integrantes da equipe.",
+   "status": "A definir"
+  },
+  {
+   "id": "S04",
+   "atividade": "Plantões — conferência geral dos relatórios",
+   "situacao": "O roteiro não informa responsável.",
+   "encaminhamento": "Definir responsável pela conferência geral dos relatórios.",
+   "status": "A definir"
+  }
+ ]
+};
+
+// Armazenamento de DEMONSTRAÇÃO (localStorage). Não é seguro nem compartilhado.
+import { SEED, buildSeedTasks, currentMonth } from './model.js';
+
+const KEY = 'folha_demo_v1';
+const DEMO_PASS = '1234';
+
+function initial() {
+  const comp = '2026-12';
+  const tasks = {};
+  buildSeedTasks(comp).forEach((t) => (tasks[t.docId] = t));
+  const pend = {};
+  SEED.pendencias.forEach((p) => (pend[p.id] = p));
+  return {
+    config: { atual: comp, competencias: [comp], equipe: SEED.equipe },
+    tasks,
+    pend,
+    users: SEED.equipe.map((m, i) => ({
+      uid: 'u' + i,
+      email: m.nome.toLowerCase() + '@demo.local',
+      nome: m.nome,
+      perfil: i === 0 ? 'admin' : 'servidor',
+    })),
+    session: null,
+  };
+}
+
+export function createStore() {
+  let db;
+  try { db = JSON.parse(localStorage.getItem(KEY)) || initial(); } catch { db = initial(); }
+  const subs = new Set();
+  const persist = () => { try { localStorage.setItem(KEY, JSON.stringify(db)); } catch {} };
+  const emit = () => subs.forEach((f) => f());
+  const sub = (fn) => { subs.add(fn); fn(); return () => subs.delete(fn); };
+  const commit = () => { persist(); emit(); };
+  const curUser = () => db.users.find((u) => u.uid === db.session) || null;
+  window.addEventListener('storage', (e) => {
+    if (e.key === KEY) { try { db = JSON.parse(e.newValue); emit(); } catch {} }
+  });
+
+  return {
+    mode: 'demo',
+    demoUsers: () => db.users,
+    onAuth(cb) {
+      const fn = () => cb(curUser());
+      subs.add(fn); fn();
+      return () => subs.delete(fn);
+    },
+    async login(email, senha) {
+      const u = db.users.find((x) => x.email === String(email).trim().toLowerCase());
+      if (!u || senha !== DEMO_PASS) throw { code: 'auth/invalid-credential' };
+      db.session = u.uid; commit();
+    },
+    async logout() { db.session = null; commit(); },
+    async resetPassword() { throw new Error('Indisponível no modo demonstração'); },
+    subConfig: (cb) => sub(() => cb(db.config)),
+    subUsers: (cb) => sub(() => cb(db.users.slice())),
+    subTasks: (comp, cb) => sub(() => cb(Object.values(db.tasks).filter((t) => t.competencia === comp).map((t) => ({ ...t })))),
+    subPend: (cb) => sub(() => cb(Object.values(db.pend).map((p) => ({ ...p })))),
+    async setTask(t) { db.tasks[t.docId] = { ...t }; commit(); },
+    async patchTask(docId, patch) { Object.assign(db.tasks[docId], patch); commit(); },
+    async delTask(docId) { delete db.tasks[docId]; commit(); },
+    async setTasks(list) { list.forEach((t) => (db.tasks[t.docId] = { ...t })); commit(); },
+    async setPend(p) { db.pend[p.id] = { ...p }; commit(); },
+    async delPend(id) { delete db.pend[id]; commit(); },
+    async setConfig(patch) { db.config = { ...db.config, ...patch }; commit(); },
+    async createAccount(email, senha, nome, perfil) {
+      const uid = 'u' + Date.now();
+      db.users.push({ uid, email: email.toLowerCase(), nome, perfil }); commit();
+    },
+    async setUser(uid, patch) { Object.assign(db.users.find((u) => u.uid === uid), patch); commit(); },
+    async delUser(uid) { db.users = db.users.filter((u) => u.uid !== uid); commit(); },
+    async resetDemo() { db = initial(); commit(); },
+  };
+}
+
+// ============================================================
+//  CONFIGURAÇÃO DO FIREBASE
+//  Enquanto "apiKey" estiver vazio, o site roda em MODO DEMONSTRAÇÃO
+//  (dados salvos só no seu navegador, ótimo para testar).
+//  Para uso real pela equipe, cole aqui as chaves do seu projeto
+//  Firebase (veja o passo a passo no README.md).
+// ============================================================
+export const firebaseConfig = {
+  apiKey: '',
+  authDomain: '',
+  projectId: '',
+  storageBucket: '',
+  messagingSenderId: '',
+  appId: '',
+};
+
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function logado() { return request.auth != null; }
+    function perfil() { return get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data; }
+    function temPerfil() { return logado() && exists(/databases/$(database)/documents/usuarios/$(request.auth.uid)); }
+    function isAdmin() { return temPerfil() && perfil().perfil == 'admin'; }
+
+    // Perfis (nome + admin/servidor) – só o admin altera
+    match /usuarios/{uid} {
+      allow read: if logado();
+      allow write: if isAdmin();
+    }
+
+    // Configurações gerais (competências, equipe)
+    match /config/{doc} {
+      allow read: if temPerfil();
+      allow write: if isAdmin();
+    }
+
+    // Pontos de atenção da distribuição
+    match /pendencias/{doc} {
+      allow read: if temPerfil();
+      allow write: if isAdmin();
+    }
+
+    // Atribuições: admin faz tudo; servidor só atualiza o andamento das SUAS
+    match /tarefas/{id} {
+      allow read: if temPerfil();
+      allow create, delete: if isAdmin();
+      allow update: if isAdmin() || (
+        temPerfil()
+        && resource.data.responsavel == perfil().nome
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['status', 'inicio', 'conclusao', 'obs', 'atualizadoEm', 'atualizadoPor'])
+      );
+    }
+  }
+}
