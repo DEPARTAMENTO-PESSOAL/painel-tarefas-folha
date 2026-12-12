@@ -1,4 +1,3 @@
-[README.md](https://github.com/user-attachments/files/36267154/README.md)
 # Fechamento da Folha — Planner da Equipe
 
 Site com **Painel**, **uma aba por servidor** (checklist com status, datas e observações), **Pendências de distribuição** e **Administração**. Baseado na planilha `Planner_Fechamento_Folha_Pagamento.xlsx`.
